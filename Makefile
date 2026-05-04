@@ -120,14 +120,33 @@ ifeq ($(UNAME_S),Darwin)
 	@codesign --force --sign - --timestamp=none --entitlements=signing/vz.entitlements bin/containerization-integration
 endif
 
+.PHONY: mkfs.btrfs
+mkfs.btrfs:
+	@if [ ! -f bin/mkfs.btrfs ]; then \
+		echo "Building mkfs.btrfs..." ; \
+		"$(MAKE)" -C kernel btrfs-progs ; \
+		cp kernel/mkfs.btrfs bin/mkfs.btrfs ; \
+	fi
+
 .PHONY: init
-init: containerization vminitd
+init: containerization vminitd mkfs.btrfs
 	@echo Creating init.ext4...
 	@rm -f bin/init.rootfs.tar.gz bin/init.block bin/initfs.ext4
 	@./bin/cctl rootfs create \
 		--vminitd vminitd/bin/vminitd \
 		--vmexec vminitd/bin/vmexec \
 		--ext4 ./bin/initfs.ext4 \
+		$(if $(wildcard bin/btrfs-libs/mkfs.btrfs),\
+			--add-file bin/btrfs-libs/mkfs.btrfs:usr/sbin/mkfs.btrfs \
+			--add-file bin/btrfs-libs/ld-musl-aarch64.so.1:lib/ld-musl-aarch64.so.1 \
+			--add-file bin/btrfs-libs/libblkid.so.1:usr/lib/libblkid.so.1 \
+			--add-file bin/btrfs-libs/libuuid.so.1:usr/lib/libuuid.so.1 \
+			--add-file bin/btrfs-libs/libz.so.1:usr/lib/libz.so.1 \
+			--add-file bin/btrfs-libs/liblzo2.so.2:usr/lib/liblzo2.so.2 \
+			--add-file bin/btrfs-libs/libzstd.so.1:usr/lib/libzstd.so.1 \
+			--add-file bin/btrfs-libs/libudev.so.1:usr/lib/libudev.so.1 \
+			--add-file bin/btrfs-libs/libeconf.so.0:usr/lib/libeconf.so.0 \
+		) \
 		--label org.opencontainers.image.source=https://github.com/apple/containerization \
 		--image vminit:latest \
 		bin/init.rootfs.tar.gz

@@ -41,3 +41,14 @@ endif
 		--cwd /kernel \
 		${KIMAGE} \
 		/bin/bash -c "./build.sh"
+
+.PHONY: btrfs-progs
+btrfs-progs: kernel-build-image
+	container run \
+		--cpus 8 \
+		--rm \
+		--memory 16g \
+		-v ${CURDIR}:/kernel \
+		--cwd /kernel \
+		${KIMAGE} \
+		/bin/bash -c "./build-btrfs.sh"

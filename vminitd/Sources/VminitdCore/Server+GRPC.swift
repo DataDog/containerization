@@ -656,6 +656,13 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
             ])
 
         do {
+            #if os(Linux)
+            // Format uninitialized block devices for filesystem types that need it.
+            var formatOutput = ""
+            if request.type == "btrfs" {
+                formatOutput = try formatIfEmpty(device: request.source, format: request.type)
+            }
+
             let mnt = ContainerizationOS.Mount(
                 type: request.type,
                 source: request.source,
@@ -663,8 +670,11 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                 options: request.options
             )
 
-            #if os(Linux)
-            try mnt.mount(createWithPerms: 0o755)
+            do {
+                try mnt.mount(createWithPerms: 0o755)
+            } catch {
+                throw RPCError(code: .internalError, message: "mount: \(error) [formatOutput: \(formatOutput)]")
+            }
             return .init()
             #else
             fatalError("mount not supported on platform")
@@ -675,9 +685,60 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                 metadata: [
                     "error": "\(error)"
                 ])
-            throw RPCError(code: .internalError, message: "mount", cause: error)
+            throw RPCError(code: .internalError, message: "mount(type=\(request.type)): \(error)")
         }
     }
+
+    #if os(Linux)
+    /// Format a block device if it contains no valid filesystem.
+    /// Runs mkfs only when the btrfs superblock magic is not present.
+    @discardableResult
+    private func formatIfEmpty(device: String, format: String) throws -> String {
+        // BTRFS superblock starts at offset 65536 (0x10000).
+        // The magic "_BHRfS_M" is at byte 0x40 within the superblock.
+        let btrfsMagic: [UInt8] = [0x5f, 0x42, 0x48, 0x52, 0x66, 0x53, 0x5f, 0x4d]
+        let superblockOffset: Int = 65536 + 0x40
+
+        let fd = open(device, O_RDONLY)
+        guard fd >= 0 else {
+            log.warning("formatIfEmpty: cannot open device", metadata: ["device": "\(device)", "error": "\(String(cString: strerror(errno)))"])
+            throw ContainerizationError(.internalError, message: "failed to open \(device): \(String(cString: strerror(errno)))")
+        }
+        defer { close(fd) }
+
+        var magic = [UInt8](repeating: 0, count: 8)
+        let seekResult = lseek(fd, off_t(superblockOffset), SEEK_SET)
+        if seekResult == off_t(superblockOffset) {
+            let bytesRead = read(fd, &magic, magic.count)
+            if bytesRead == 8 && magic == btrfsMagic {
+                log.info("device already has btrfs superblock, skipping format", metadata: ["device": "\(device)"])
+                return "already formatted"
+            }
+        }
+
+        log.info("formatting block device", metadata: ["device": "\(device)", "format": "\(format)"])
+
+        let outPipe = Pipe()
+        var mkfs = Command(
+            "/lib/ld-musl-aarch64.so.1",
+            arguments: ["--library-path", "/usr/lib", "/usr/sbin/mkfs.\(format)", "-f", device]
+        )
+        mkfs.stdout = outPipe.fileHandleForWriting
+        mkfs.stderr = outPipe.fileHandleForWriting
+        try mkfs.start()
+        let status = try mkfs.wait()
+        try? outPipe.fileHandleForWriting.close()
+        let output = String(data: (try? outPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
+        guard status == 0 else {
+            throw ContainerizationError(
+                .internalError,
+                message: "mkfs.\(format) failed on \(device) with status \(status): \(output)"
+            )
+        }
+        log.info("formatted block device successfully", metadata: ["device": "\(device)", "format": "\(format)", "output": "\(output)"])
+        return "mkfs exit 0: \(output)"
+    }
+    #endif
 
     public func umount(request: Com_Apple_Containerization_Sandbox_V3_UmountRequest, context: GRPCCore.ServerContext)
         async throws -> Com_Apple_Containerization_Sandbox_V3_UmountResponse

@@ -1,5 +1,7 @@
 FROM ubuntu:focal
 
+ENV DEBIAN_FRONTEND=noninteractive
+
 RUN apt-get update && apt-get install -y \
     autoconf \
     bc \
@@ -20,8 +22,15 @@ RUN apt-get update && apt-get install -y \
 
 COPY sources.list /etc/apt/sources.list
 
-RUN apt-get update \
-&&  dpkg --add-architecture arm64 \
-&&  apt-get install -y libelf-dev:arm64 \
+RUN dpkg --add-architecture arm64 \
+&&  apt-get update \
+&&  apt-get install -y \
+    libelf-dev:arm64 \
+    uuid-dev:arm64 \
+    libblkid-dev:arm64 \
+    zlib1g-dev:arm64 \
+    pkg-config \
+    e2fsprogs \
+    curl \
 &&  apt-get clean \
 &&  rm -rf /var/lib/apt/lists/*
