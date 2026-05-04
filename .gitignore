@@ -22,6 +22,7 @@ test_results/
 *.tar.gz
 *.tar.xz
 vmlinux*
+kernel/mkfs.btrfs
 
 # API docs for local preview only.
 _site/

@@ -789,6 +789,24 @@ extension LinuxContainer {
                     }
                     + createdState.fileMountContext.ociBindMounts()
 
+                // Format uninitialized block devices for non-standard filesystem
+                // types (e.g. btrfs) via vminitd before runc mounts them.
+                let needsFormat = mounts.contains { $0.source.hasPrefix("/dev/") && $0.type == "btrfs" }
+                if needsFormat {
+                    let formatStagingPath = "/run/format-staging"
+                    for mount in mounts where mount.source.hasPrefix("/dev/") && mount.type == "btrfs" {
+                        try await agent.mkdir(path: formatStagingPath, all: true, perms: 0o755)
+                        try await agent.mount(ContainerizationOCI.Mount(
+                            type: mount.type,
+                            source: mount.source,
+                            destination: formatStagingPath,
+                            options: []
+                        ))
+                        try await agent.sync()
+                        try await agent.umount(path: formatStagingPath, flags: 0)
+                    }
+                }
+
                 // When useInit is enabled, bind mount vminitd from the VM's filesystem
                 // into the container so it can be executed.
                 if self.config.useInit {

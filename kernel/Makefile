@@ -72,3 +72,14 @@ kernel-install:
 .PHONY: x86_64
 x86_64:
 	$(MAKE) all TARGET_ARCH=x86_64
+
+.PHONY: btrfs-progs
+btrfs-progs: kernel-build-image
+	container run \
+		--cpus 8 \
+		--rm \
+		--memory 16g \
+		-v $(MAKEFILE_DIR):/kernel \
+		--cwd /kernel \
+		${KIMAGE} \
+		/bin/bash -c "./build-btrfs.sh"

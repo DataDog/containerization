@@ -702,8 +702,15 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
             )
 
             #if os(Linux)
-            do {
+            func mountWithFormat() throws {
+                if request.type == "btrfs" {
+                    try formatIfEmpty(device: request.source)
+                }
                 try mnt.mount(createWithPerms: 0o755)
+            }
+
+            do {
+                try mountWithFormat()
             } catch {
                 // A hot-plugged virtio device (virtio-blk / virtio-fs) may not
                 // be enumerated by the guest yet when the host issues this
@@ -731,7 +738,7 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                 for attempt in 1...20 {  // up to ~2s for the device to enumerate
                     try? await Task.sleep(for: .milliseconds(100))
                     do {
-                        try mnt.mount(createWithPerms: 0o755)
+                        try mountWithFormat()
                         log.info("mount: succeeded after PCI rescan", metadata: ["attempt": "\(attempt)"])
                         mounted = true
                         break
@@ -923,6 +930,51 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
         if rc != 0 {
             let error = swiftErrno("ioctl(FITRIM)")
             throw RPCError(code: .internalError, message: "trim failed", cause: error)
+        }
+    }
+
+    /// Format an uninitialized BTRFS block device before mounting it.
+    ///
+    /// BTRFS stores its magic at byte 0x10040. Checking it first makes mount
+    /// retries idempotent and avoids destroying a persistent workspace volume.
+    private func formatIfEmpty(device: String) throws {
+        let btrfsMagic: [UInt8] = [0x5f, 0x42, 0x48, 0x52, 0x66, 0x53, 0x5f, 0x4d]
+        let superblockOffset: Int = 0x10040
+
+        let fd = open(device, O_RDONLY)
+        guard fd >= 0 else {
+            throw ContainerizationError(
+                .internalError,
+                message: "failed to open \(device): \(String(cString: strerror(errno)))"
+            )
+        }
+        defer { close(fd) }
+
+        var magic = [UInt8](repeating: 0, count: btrfsMagic.count)
+        guard lseek(fd, off_t(superblockOffset), SEEK_SET) == off_t(superblockOffset) else {
+            throw ContainerizationError(.internalError, message: "failed to seek \(device)")
+        }
+        let bytesRead = read(fd, &magic, magic.count)
+        if bytesRead == btrfsMagic.count && magic == btrfsMagic {
+            return
+        }
+
+        var command = Command("/usr/sbin/mkfs.btrfs", arguments: ["-f", device])
+        let output = Pipe()
+        command.stdout = output.fileHandleForWriting
+        command.stderr = output.fileHandleForWriting
+        try command.start()
+        let status = try command.wait()
+        try? output.fileHandleForWriting.close()
+        let text = String(
+            data: (try? output.fileHandleForReading.readToEnd()) ?? Data(),
+            encoding: .utf8
+        ) ?? ""
+        guard status == 0 else {
+            throw ContainerizationError(
+                .internalError,
+                message: "mkfs.btrfs failed for \(device) with status \(status): \(text)"
+            )
         }
     }
 
