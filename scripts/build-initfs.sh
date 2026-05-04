@@ -31,12 +31,13 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --vminitd PATH --vmexec PATH --ext4 OUT.ext4 [--tar OUT.tar.gz] [--size 512M]" >&2
+    echo "usage: $0 --vminitd PATH --vmexec PATH --ext4 OUT.ext4 [--btrfs PATH] [--tar OUT.tar.gz] [--size 512M]" >&2
     exit 2
 }
 
 VMINITD=
 VMEXEC=
+BTRFS=
 EXT4=
 TAR=
 SIZE=512M
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --vminitd) VMINITD=$2; shift 2 ;;
         --vmexec)  VMEXEC=$2;  shift 2 ;;
+        --btrfs)   BTRFS=$2; shift 2 ;;
         --ext4)    EXT4=$2;    shift 2 ;;
         --tar)     TAR=$2;     shift 2 ;;
         --size)    SIZE=$2;    shift 2 ;;
@@ -54,6 +56,10 @@ done
 [ -n "$VMINITD" ] && [ -n "$VMEXEC" ] && [ -n "$EXT4" ] || usage
 [ -f "$VMINITD" ] || { echo "ERROR: vminitd not found: $VMINITD" >&2; exit 1; }
 [ -f "$VMEXEC" ]  || { echo "ERROR: vmexec not found: $VMEXEC"   >&2; exit 1; }
+if [ -n "$BTRFS" ] && [ ! -f "$BTRFS" ]; then
+    echo "ERROR: mkfs.btrfs not found: $BTRFS" >&2
+    exit 1
+fi
 
 umask 022
 STAGING=$(mktemp -d)
@@ -68,11 +74,14 @@ cleanup() {
 trap cleanup EXIT
 
 # Directory structure — keep in sync with RootfsCommand.directories.
-for d in bin sbin dev sys proc/self run tmp mnt var; do
+for d in bin sbin dev sys proc/self run tmp mnt var usr/sbin; do
     mkdir -p "$STAGING/$d"
 done
 install -m 0755 "$VMINITD" "$STAGING/sbin/vminitd"
 install -m 0755 "$VMEXEC" "$STAGING/sbin/vmexec"
+if [ -n "$BTRFS" ]; then
+    install -m 0755 "$BTRFS" "$STAGING/usr/sbin/mkfs.btrfs"
+fi
 ln -sf sbin/vminitd "$STAGING/proc/self/exe"
 
 mkdir -p "$(dirname "$EXT4")"

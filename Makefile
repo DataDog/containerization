@@ -298,7 +298,14 @@ endif
 # variables so `vminitd` (compile only) and `init` (compile + build the initfs
 # in a single container run) don't duplicate the command.
 VMINITD_BUILD_CMD = make -C vminitd BUILD_CONFIGURATION=$(BUILD_CONFIGURATION) WARNINGS_AS_ERRORS=$(WARNINGS_AS_ERRORS)
-INITFS_BUILD_CMD = ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec --ext4 bin/initfs.ext4 --tar bin/init.rootfs.tar.gz
+BTRFS_MKFS = bin/mkfs.btrfs
+INITFS_BUILD_CMD = ./scripts/build-initfs.sh --vminitd vminitd/bin/vminitd --vmexec vminitd/bin/vmexec --btrfs $(BTRFS_MKFS) --ext4 bin/initfs.ext4 --tar bin/init.rootfs.tar.gz
+
+.PHONY: mkfs.btrfs
+mkfs.btrfs: kernel/build-btrfs.sh
+	@mkdir -p ./bin
+	@"$(MAKE)" -C kernel btrfs-progs
+	@cp -L kernel/mkfs.btrfs $(BTRFS_MKFS)
 
 .PHONY: init
 ifeq ($(UNAME_S),Darwin)
@@ -306,12 +313,12 @@ ifeq ($(UNAME_S),Darwin)
 # container run — where mkfs/loop-mount live — then create the vminit:latest
 # OCI image natively from the tar. The container's output is the finished
 # initfs, not raw binaries.
-init: containerization
+init: containerization mkfs.btrfs
 	@mkdir -p ./bin
 	$(call linux_run,$(VMINITD_BUILD_CMD) && $(INITFS_BUILD_CMD))
 	@"$(MAKE)" init-image
 else
-init: containerization
+init: containerization mkfs.btrfs
 	@mkdir -p ./bin
 	@$(VMINITD_BUILD_CMD)
 	@$(INITFS_BUILD_CMD)
