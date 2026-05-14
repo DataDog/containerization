@@ -390,6 +390,10 @@ struct IntegrationSuite: AsyncParsableCommand {
                 Test("container NBD raw block", testContainerNBDRawBlock),
                 Test("container NBD volume identity", testContainerNBDVolumeIdentity),
 
+                // Host-tunnel (gated by CTUN_E2E env var).
+                Test("host tunnel basic", testHostTunnelBasic),
+                Test("host tunnel disabled is unreachable", testHostTunnelDisabledIsUnreachable),
+
                 // Pods
                 Test("pod single container", testPodSingleContainer),
                 Test("pod multiple containers", testPodMultipleContainers),

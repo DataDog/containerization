@@ -34,7 +34,9 @@ let package = Package(
         .library(name: "ContainerizationExtras", targets: ["ContainerizationExtras"]),
         .library(name: "ContainerizationArchive", targets: ["ContainerizationArchive"]),
         .library(name: "VminitdCore", targets: ["VminitdCore", "Cgroup", "LCShim"]),
+        .library(name: "ContainerizationCTun", targets: ["ContainerizationCTun"]),
         .executable(name: "cctl", targets: ["cctl"]),
+        .executable(name: "ctun-host", targets: ["ctun-host"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-log.git", from: "1.10.1"),
@@ -294,6 +296,32 @@ let package = Package(
             ],
             path: "vminitd/Sources/VminitdCore"
         ),
+        .target(
+            name: "ContainerizationCTun",
+            dependencies: [
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIO", package: "swift-nio"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+            ]
+        ),
+        .testTarget(
+            name: "ContainerizationCTunTests",
+            dependencies: [
+                "ContainerizationCTun",
+                .product(name: "NIO", package: "swift-nio"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+            ]
+        ),
+        .executableTarget(
+            name: "ctun-host",
+            dependencies: [
+                "ContainerizationCTun",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Logging", package: "swift-log"),
+            ]
+        ),
     ]
 )
 
@@ -307,6 +335,7 @@ package.targets.append(
             .product(name: "NIOCore", package: "swift-nio"),
             .product(name: "NIOPosix", package: "swift-nio"),
             "Containerization",
+            "ContainerizationCTun",
         ],
         path: "Sources/Integration"
     )

@@ -129,13 +129,14 @@ mkfs.btrfs:
 	fi
 
 .PHONY: init
-init: containerization vminitd mkfs.btrfs
+init: containerization vminitd mkfs.btrfs ctun-agent
 	@echo Creating init.ext4...
 	@rm -f bin/init.rootfs.tar.gz bin/init.block bin/initfs.ext4
 	@./bin/cctl rootfs create \
 		--vminitd vminitd/bin/vminitd \
 		--vmexec vminitd/bin/vmexec \
 		--ext4 ./bin/initfs.ext4 \
+		--add-file bin/ctun-agent:usr/local/bin/ctun-agent \
 		$(if $(wildcard bin/btrfs-libs/mkfs.btrfs),\
 			--add-file bin/btrfs-libs/mkfs.btrfs:usr/sbin/mkfs.btrfs \
 			--add-file bin/btrfs-libs/ld-musl-aarch64.so.1:lib/ld-musl-aarch64.so.1 \
@@ -274,3 +275,59 @@ clean:
 	@rm -f $(COV_REPORT_FILE)
 	@$(SWIFT) package clean
 	@"$(MAKE)" -C vminitd clean
+	@$(MAKE) ctun-clean
+
+# --- ctun (host-tunnel egress) build glue ---
+
+CTUN_DIR := $(ROOT_DIR)/ctun
+CTUN_AGENT_DIR := $(CTUN_DIR)/agent
+CTUN_BPF_OBJ := $(CTUN_AGENT_DIR)/internal/bpf/connect.bpf.o
+KIMAGE ?= kernel-build:0.1
+
+# Compile the BPF object inside the kernel-build container so the build
+# reproduces from macOS without local clang/libbpf. Falls through to a
+# native invocation if CTUN_BPF_NATIVE=1 is set (CI on Linux, etc.).
+.PHONY: ctun-bpf
+ctun-bpf:
+	@echo Compiling cgroup-connect BPF object...
+ifeq ($(CTUN_BPF_NATIVE),1)
+	@"$(CTUN_DIR)/bpf/build.sh"
+else
+	@if ! container image inspect $(KIMAGE) >/dev/null 2>&1; then \
+		echo "kernel-build image missing; run 'make -C kernel kernel-build-image' first."; \
+		exit 1; \
+	fi
+	@container run \
+		--rm \
+		-v $(ROOT_DIR):/work \
+		--cwd /work \
+		$(KIMAGE) \
+		/bin/bash -c "./ctun/bpf/build.sh"
+endif
+
+# `ctun-agent` cross-compiles the Go binary for linux/arm64 using whatever
+# BPF object is already present at $(CTUN_BPF_OBJ). Run `make ctun-bpf` first
+# (typically inside a Linux build environment with kernel headers available)
+# to refresh the embedded object.
+.PHONY: ctun-agent
+ctun-agent:
+	@if [ ! -s "$(CTUN_BPF_OBJ)" ]; then \
+		echo "warning: $(CTUN_BPF_OBJ) is empty/missing; the agent will fail at runtime."; \
+		echo "         run 'make ctun-bpf' on a Linux host (or with KERNEL_HEADERS set) first."; \
+	fi
+	@echo Building ctun-agent for linux/arm64...
+	@mkdir -p bin
+	@cd "$(CTUN_AGENT_DIR)" && \
+		GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+		go build -trimpath -ldflags='-s -w' -o "$(ROOT_DIR)/bin/ctun-agent" .
+
+.PHONY: ctun-host
+ctun-host:
+	@echo Building ctun-host...
+	@$(SWIFT) build -c $(BUILD_CONFIGURATION) $(SWIFT_CONFIGURATION) --product ctun-host
+	@mkdir -p bin
+	@install "$(BUILD_BIN_DIR)/ctun-host" ./bin/
+
+.PHONY: ctun-clean
+ctun-clean:
+	@rm -f "$(CTUN_BPF_OBJ)" ./bin/ctun-agent ./bin/ctun-host

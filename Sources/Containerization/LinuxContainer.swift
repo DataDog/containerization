@@ -49,6 +49,37 @@ public final class LinuxContainer: Container, Sendable {
     /// Configuration for the container.
     public let config: Configuration
 
+    /// Opt-in configuration for routing VPN-only egress through a SOCKS5
+    /// endpoint reachable from the host. When set, the runtime ensures the
+    /// `ctun-agent` binary is exec'd inside the guest VM (loading its
+    /// cgroup-BPF programs) and that traffic to any of `cidrs` is rewritten
+    /// to a localhost shim that tunnels via SOCKS5 to `host`. See
+    /// `Sources/ContainerizationCTun` for the host SOCKS5 server.
+    public struct HostTunnel: Sendable {
+        /// `host:port` of the SOCKS5 endpoint reachable from inside the
+        /// guest (typically the vmnet gateway).
+        public var host: String
+        /// CIDRs whose TCP traffic should be redirected through the tunnel.
+        public var cidrs: [String]
+        /// Path inside the guest rootfs to the ctun-agent binary.
+        public var agentPath: String
+        /// Localhost shim port the agent listens on for redirected
+        /// connections.
+        public var shimPort: UInt16
+
+        public init(
+            host: String,
+            cidrs: [String] = ["10.0.0.0/8", "172.16.0.0/12", "fc00::/7"],
+            agentPath: String = "/.cz-ctun-agent",
+            shimPort: UInt16 = 18443
+        ) {
+            self.host = host
+            self.cidrs = cidrs
+            self.agentPath = agentPath
+            self.shimPort = shimPort
+        }
+    }
+
     /// The configuration for the LinuxContainer.
     public struct Configuration: Sendable {
         /// Configuration for the init process of the container.
@@ -88,6 +119,10 @@ public final class LinuxContainer: Container, Sendable {
         /// on top of the container's configured `memoryInBytes` value.
         /// The total is aligned to a 1 MiB boundary.
         public var memoryOverhead: UInt64 = 128.mib()
+        /// EXPERIMENTAL: when set, the runtime spawns `ctun-agent` inside
+        /// the guest after vminitd is ready, redirecting matching CIDR
+        /// traffic via SOCKS5 to the host. See `HostTunnel`.
+        public var hostTunnel: HostTunnel?
 
         public init() {}
 
@@ -107,7 +142,8 @@ public final class LinuxContainer: Container, Sendable {
             ociRuntimePath: String? = nil,
             useInit: Bool = false,
             cpuOverhead: Int = 1,
-            memoryOverhead: UInt64 = 128.mib()
+            memoryOverhead: UInt64 = 128.mib(),
+            hostTunnel: HostTunnel? = nil
         ) {
             self.process = process
             self.cpus = cpus
@@ -125,6 +161,7 @@ public final class LinuxContainer: Container, Sendable {
             self.useInit = useInit
             self.cpuOverhead = cpuOverhead
             self.memoryOverhead = memoryOverhead
+            self.hostTunnel = hostTunnel
         }
     }
 
@@ -380,6 +417,16 @@ public final class LinuxContainer: Container, Sendable {
 
         // Process toggles.
         spec.process = config.process.toOCI()
+
+        // Inject host-tunnel env vars so workloads in the container can also
+        // see them (mostly for diagnostic purposes; the rewriting happens at
+        // the kernel level via ctun-agent's BPF programs).
+        if let tunnel = config.hostTunnel {
+            var env = spec.process?.env ?? []
+            env.append("CTUN_HOST=\(tunnel.host)")
+            env.append("CTUN_CIDRS=\(tunnel.cidrs.joined(separator: ","))")
+            spec.process?.env = env
+        }
 
         // Wrap with init process if requested.
         if config.useInit {
@@ -712,15 +759,28 @@ extension LinuxContainer {
                     let formatStagingPath = "/run/format-staging"
                     for mount in mounts where mount.source.hasPrefix("/dev/") && mount.type == "btrfs" {
                         try await agent.mkdir(path: formatStagingPath, all: true, perms: 0o755)
-                        try await agent.mount(ContainerizationOCI.Mount(
-                            type: mount.type,
-                            source: mount.source,
-                            destination: formatStagingPath,
-                            options: []
-                        ))
+                        try await agent.mount(
+                            ContainerizationOCI.Mount(
+                                type: mount.type,
+                                source: mount.source,
+                                destination: formatStagingPath,
+                                options: []
+                            ))
                         try await agent.sync()
                         try await agent.umount(path: formatStagingPath, flags: 0)
                     }
+                }
+
+                // When hostTunnel is enabled, bind-mount the ctun-agent binary
+                // from the init rootfs into the container so it can be exec'd.
+                if self.config.hostTunnel != nil {
+                    mounts.append(
+                        ContainerizationOCI.Mount(
+                            type: "bind",
+                            source: "/usr/local/bin/ctun-agent",
+                            destination: "/.cz-ctun-agent",
+                            options: ["bind", "ro"]
+                        ))
                 }
 
                 // When useInit is enabled, bind mount vminitd from the VM's filesystem
@@ -768,6 +828,17 @@ extension LinuxContainer {
                     logger: self.logger
                 )
                 try await process.start()
+
+                self.logger?.info("[ctun] hostTunnel config: \(String(describing: self.config.hostTunnel))")
+                if let tunnel = self.config.hostTunnel {
+                    self.logger?.info("[ctun] starting host tunnel agent for \(self.id) host=\(tunnel.host) cidrs=\(tunnel.cidrs)")
+                    do {
+                        try await self.startHostTunnelAgent(tunnel: tunnel, agent: agent)
+                        self.logger?.info("[ctun] host tunnel agent started for \(self.id)")
+                    } catch {
+                        self.logger?.error("[ctun] host tunnel agent failed: \(error)")
+                    }
+                }
 
                 state = .started(.init(createdState, process: process))
             } catch {
@@ -1059,6 +1130,62 @@ extension LinuxContainer {
 
             return stats
         }
+    }
+
+    /// Start the ctun-agent inside the guest VM. The agent process runs at
+    /// the VM scope (not inside the container's cgroup) and attaches BPF
+    /// programs to the unified cgroup hierarchy so they apply to all
+    /// processes that subsequently run inside the container.
+    private func startHostTunnelAgent(tunnel: HostTunnel, agent: VirtualMachineAgent) async throws {
+        let id = "\(self.id)-ctun-agent"
+        let envVars = [
+            "CTUN_HOST=\(tunnel.host)",
+            "CTUN_CIDRS=\(tunnel.cidrs.joined(separator: ","))",
+            "PATH=\(LinuxProcessConfiguration.defaultPath)",
+        ]
+        let agentInvocation =
+            "\(tunnel.agentPath) -shim 127.0.0.1:\(tunnel.shimPort)"
+            + " -host \(tunnel.host)"
+            + " -cidrs \(tunnel.cidrs.joined(separator: ","))"
+            + " -debug"
+            + " 2>>/tmp/ctun-agent.log"
+        let args = ["/bin/sh", "-c", agentInvocation]
+        let bpfCaps = [
+            "CAP_BPF", "CAP_NET_ADMIN", "CAP_SYS_ADMIN", "CAP_SYS_RESOURCE",
+            "CAP_PERFMON", "CAP_DAC_OVERRIDE",
+        ]
+        let caps = ContainerizationOCI.LinuxCapabilities(
+            bounding: bpfCaps,
+            effective: bpfCaps,
+            inheritable: bpfCaps,
+            permitted: bpfCaps,
+            ambient: bpfCaps
+        )
+        let spec = Spec(
+            process: ContainerizationOCI.Process(
+                args: args,
+                cwd: "/",
+                env: envVars,
+                noNewPrivileges: false,
+                capabilities: caps,
+                user: ContainerizationOCI.User(),
+                terminal: false
+            ),
+            hostname: id,
+            root: ContainerizationOCI.Root(path: "/", readonly: false),
+            linux: .init(resources: .init(), cgroupsPath: "")
+        )
+        try await agent.createProcess(
+            id: id,
+            containerID: self.id,
+            stdinPort: nil,
+            stdoutPort: nil,
+            stderrPort: nil,
+            ociRuntimePath: nil,
+            configuration: spec,
+            options: nil
+        )
+        _ = try await agent.startProcess(id: id, containerID: self.id)
     }
 
     private func relayUnixSocket(

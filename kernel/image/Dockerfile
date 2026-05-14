@@ -8,12 +8,17 @@ RUN apt-get update && apt-get install -y \
     binutils-multiarch \
     binutils-aarch64-linux-gnu \
     bison \
+    clang \
+    dwarves \
     flex \
     gcc \
     xz-utils \
     gcc-aarch64-linux-gnu \
     git \
+    libbpf-dev \
     libncurses-dev \
+    linux-libc-dev \
+    llvm \
     make \
     openssl \
     python-is-python3 \
