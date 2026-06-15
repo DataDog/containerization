@@ -655,6 +655,19 @@ extension LinuxContainer {
                     let rootfsPath = Self.guestRootfsPath(self.id)
                     try await self.mountRootfs(attachments: attachments, rootfsPath: rootfsPath, agent: agent)
 
+                    // When hostTunnel is enabled, bind-mount the ctun-agent binary
+                    // from the init rootfs into the container rootfs so it can be exec'd.
+                    // Uses the gRPC mount path with "optional" so the mount is silently
+                    // skipped on init images that don't include the agent binary.
+                    if self.config.hostTunnel != nil {
+                        try await agent.mount(ContainerizationOCI.Mount(
+                            type: "bind",
+                            source: "/usr/local/bin/ctun-agent",
+                            destination: "\(rootfsPath)/.cz-ctun-agent",
+                            options: ["bind", "ro", "optional"]
+                        ))
+                    }
+
                     // Mount file mount holding directories under /run.
                     if fileMountContext.hasFileMounts {
                         let containerMounts = vm.mounts[self.id] ?? []
@@ -771,17 +784,6 @@ extension LinuxContainer {
                     }
                 }
 
-                // When hostTunnel is enabled, bind-mount the ctun-agent binary
-                // from the init rootfs into the container so it can be exec'd.
-                if self.config.hostTunnel != nil {
-                    mounts.append(
-                        ContainerizationOCI.Mount(
-                            type: "bind",
-                            source: "/usr/local/bin/ctun-agent",
-                            destination: "/.cz-ctun-agent",
-                            options: ["bind", "ro"]
-                        ))
-                }
 
                 // When useInit is enabled, bind mount vminitd from the VM's filesystem
                 // into the container so it can be executed.

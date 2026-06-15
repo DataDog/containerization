@@ -663,11 +663,21 @@ extension Initd: Com_Apple_Containerization_Sandbox_V3_SandboxContext.SimpleServ
                 formatOutput = try formatIfEmpty(device: request.source, format: request.type)
             }
 
+            // Honour an "optional" flag: if the source doesn't exist, skip
+            // the mount silently rather than failing the container start.
+            let isOptional = request.options.contains("optional")
+            if isOptional && !FileManager.default.fileExists(atPath: request.source) {
+                log.info(
+                    "skipping optional mount: source not found",
+                    metadata: ["source": "\(request.source)"])
+                return .init()
+            }
+
             let mnt = ContainerizationOS.Mount(
                 type: request.type,
                 source: request.source,
                 target: request.destination,
-                options: request.options
+                options: request.options.filter { $0 != "optional" }
             )
 
             do {

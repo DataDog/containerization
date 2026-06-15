@@ -35,7 +35,24 @@ struct ContainerMount {
 
     func mountToRootfs() throws {
         for m in self.mounts {
-            let osMount = m.toOSMount()
+            let isOptional = m.options.contains("optional")
+            if isOptional {
+                let fm = FileManager.default
+                let sourcePath = m.source.hasPrefix("/") ? m.source : "/"
+                if !fm.fileExists(atPath: sourcePath) {
+                    continue
+                }
+            }
+            var mount = m
+            if isOptional {
+                mount = ContainerizationOCI.Mount(
+                    type: m.type,
+                    source: m.source,
+                    destination: m.destination,
+                    options: m.options.filter { $0 != "optional" }
+                )
+            }
+            let osMount = mount.toOSMount()
             try osMount.mount(root: self.rootfs)
         }
     }
