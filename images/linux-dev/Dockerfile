@@ -95,7 +95,20 @@ ENV PATH="/opt/zig:${PATH}"
 # (used by Rust build scripts like zstd-sys, libseccomp-sys) adds —
 # cc-rs emits the Rust-form triple (e.g. x86_64-unknown-linux-musl)
 # which Zig refuses to parse, and we always set our own -target.
-COPY images/linux-dev/wrappers/ /usr/local/bin/
+# Keep these as individual sources while bootstrapping a Container release
+# that fixes recursive directory COPY handling. A pre-fix host drops the
+# contents of a directory source, while it handles these file sources safely.
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-ar /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-g++ /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-gcc /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-ld /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-ranlib /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-gnu-strip /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-musl-ar /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-musl-g++ /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-musl-gcc /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-musl-ranlib /usr/local/bin/
+COPY images/linux-dev/wrappers/x86_64-linux-musl-strip /usr/local/bin/
 RUN chmod +x /usr/local/bin/x86_64-linux-musl-* \
  && ln -s x86_64-linux-musl-gcc /usr/local/bin/x86_64-linux-musl-cc \
  && ln -s x86_64-linux-musl-g++ /usr/local/bin/x86_64-linux-musl-c++ \
